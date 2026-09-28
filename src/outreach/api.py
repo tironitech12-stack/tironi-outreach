@@ -567,7 +567,7 @@ def dispatch_scheduler_status(x_cron_secret: str | None = Header(default=None)):
         ).fetchall()
         responses = conn.execute(
             """
-            SELECT status_code,timed_out,error_msg,created
+            SELECT status_code,timed_out,error_msg,content,created
             FROM net._http_response
             ORDER BY created DESC
             LIMIT 10
