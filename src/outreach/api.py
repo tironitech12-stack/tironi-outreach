@@ -478,13 +478,16 @@ def dispatch_hourly(x_cron_secret: str | None = Header(default=None)):
 
 
 @app.post("/api/dispatch/install-scheduler")
-def install_dispatch_scheduler(x_cron_secret: str | None = Header(default=None)):
+def install_dispatch_scheduler(
+    request: Request,
+    x_cron_secret: str | None = Header(default=None),
+):
     """Instala no Supabase um relógio independente do navegador e do GitHub."""
     supplied = x_cron_secret or ""
     if not cron_authorized(supplied):
         raise HTTPException(401, "Cron não autorizado")
 
-    dispatch_url = f"{settings.public_base_url}/api/dispatch/hourly"
+    dispatch_url = f"{str(request.base_url).rstrip('/')}/api/dispatch/hourly"
     command = f"""
         SELECT net.http_post(
           url := '{dispatch_url}',
