@@ -1,0 +1,26 @@
+name: Instalar agendador do Outreach
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      INSTALL_URL: ${{ vars.PUBLIC_BASE_URL || 'https://tironi-outreach.vercel.app' }}/api/dispatch/install-scheduler
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+    steps:
+      - name: Instalar e confirmar relógio no banco
+        run: |
+          set -o pipefail
+          test -n "$CRON_SECRET" || { echo "CRON_SECRET ausente"; exit 1; }
+          curl --silent --show-error --fail-with-body \
+            --max-time 120 \
+            --request POST \
+            --header "X-Cron-Secret: $CRON_SECRET" \
+            --header "Content-Type: application/json" \
+            "$INSTALL_URL" | tee scheduler-result.json

@@ -34,11 +34,22 @@ from .worker import process_batch, process_one_result
 app = FastAPI(title="Tironi Outreach", version="1.0.0")
 settings = Settings()
 db = Database(settings.database_url)
+MAX_SERVERLESS_BATCH = 25
 
 
 def auth(x_api_key: str | None = Header(default=None)):
     if settings.api_key and x_api_key != settings.api_key:
         raise HTTPException(401, "Não autorizado")
+
+
+def cron_authorized(supplied: str) -> bool:
+    raw_match = bool(settings.cron_secret) and hmac.compare_digest(
+        supplied, settings.cron_secret
+    )
+    digest_match = bool(settings.cron_secret_sha256) and hmac.compare_digest(
+        hashlib.sha256(supplied.encode()).hexdigest(), settings.cron_secret_sha256
+    )
+    return raw_match or digest_match
 
 
 class CampaignIn(BaseModel):
@@ -428,20 +439,20 @@ def send_campaign_batch(
     except RuntimeError as exc:
         raise HTTPException(503, str(exc)) from exc
     with db.connect() as conn:
-        return process_batch(conn, settings, campaign_id, limit, 0)
+        return process_batch(
+            conn,
+            settings,
+            campaign_id,
+            min(limit, MAX_SERVERLESS_BATCH),
+            0,
+        )
 
 
 @app.post("/api/dispatch/hourly")
 def dispatch_hourly(x_cron_secret: str | None = Header(default=None)):
     """Ponto privado chamado pelo agendador; a cota é validada no banco."""
     supplied = x_cron_secret or ""
-    raw_match = bool(settings.cron_secret) and hmac.compare_digest(
-        supplied, settings.cron_secret
-    )
-    digest_match = bool(settings.cron_secret_sha256) and hmac.compare_digest(
-        hashlib.sha256(supplied.encode()).hexdigest(), settings.cron_secret_sha256
-    )
-    if not (raw_match or digest_match):
+    if not cron_authorized(supplied):
         raise HTTPException(401, "Cron não autorizado")
     if settings.dry_run:
         raise HTTPException(409, "Envio automático bloqueado enquanto DRY_RUN estiver ativo")
@@ -451,13 +462,84 @@ def dispatch_hourly(x_cron_secret: str | None = Header(default=None)):
         raise HTTPException(503, str(exc)) from exc
     try:
         with db.connect() as conn:
-            return process_batch(conn, settings, None, settings.hourly_limit, 0)
+            return process_batch(
+                conn,
+                settings,
+                None,
+                min(settings.hourly_limit, MAX_SERVERLESS_BATCH),
+                0,
+            )
     except psycopg.Error as exc:
         primary = exc.diag.message_primary or exc.__class__.__name__
         raise HTTPException(
             503,
             f"Falha SQL no processamento ({exc.sqlstate or 'sem código'}): {primary}",
         ) from exc
+
+
+@app.post("/api/dispatch/install-scheduler")
+def install_dispatch_scheduler(x_cron_secret: str | None = Header(default=None)):
+    """Instala no Supabase um relógio independente do navegador e do GitHub."""
+    supplied = x_cron_secret or ""
+    if not cron_authorized(supplied):
+        raise HTTPException(401, "Cron não autorizado")
+
+    dispatch_url = f"{settings.public_base_url}/api/dispatch/hourly"
+    command = f"""
+        SELECT net.http_post(
+          url := '{dispatch_url}',
+          headers := jsonb_build_object(
+            'Content-Type', 'application/json',
+            'X-Cron-Secret', (
+              SELECT decrypted_secret
+              FROM vault.decrypted_secrets
+              WHERE name='outreach_cron_secret'
+              LIMIT 1
+            )
+          ),
+          body := jsonb_build_object('triggered_at', now()),
+          timeout_milliseconds := 60000
+        ) AS request_id;
+    """
+    try:
+        with db.connect() as conn:
+            conn.execute("CREATE EXTENSION IF NOT EXISTS pg_cron WITH SCHEMA pg_catalog")
+            conn.execute("CREATE EXTENSION IF NOT EXISTS pg_net WITH SCHEMA extensions")
+            conn.execute("CREATE EXTENSION IF NOT EXISTS supabase_vault")
+            row = conn.execute(
+                "SELECT id FROM vault.secrets WHERE name=%s",
+                ("outreach_cron_secret",),
+            ).fetchone()
+            if row:
+                conn.execute(
+                    "SELECT vault.update_secret(%s,%s,%s)",
+                    (row["id"], supplied, "outreach_cron_secret"),
+                )
+            else:
+                conn.execute(
+                    "SELECT vault.create_secret(%s,%s)",
+                    (supplied, "outreach_cron_secret"),
+                )
+            conn.execute(
+                "SELECT cron.schedule(%s,%s,%s)",
+                (
+                    "tironi-outreach-every-15-min",
+                    "*/15 12-19 * * 1-5",
+                    command,
+                ),
+            )
+            jobs = conn.execute(
+                "SELECT jobname,schedule,active FROM cron.job WHERE jobname=%s",
+                ("tironi-outreach-every-15-min",),
+            ).fetchall()
+            conn.commit()
+    except psycopg.Error as exc:
+        primary = exc.diag.message_primary or exc.__class__.__name__
+        raise HTTPException(
+            503,
+            f"Falha ao instalar agendador ({exc.sqlstate or 'sem código'}): {primary}",
+        ) from exc
+    return {"installed": True, "jobs": jobs}
 
 
 @app.post("/api/campaigns/{campaign_id}/approve", dependencies=[Depends(auth)])

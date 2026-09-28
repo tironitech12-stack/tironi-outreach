@@ -79,7 +79,7 @@ def test_hourly_dispatch_processes_up_to_hourly_limit(monkeypatch):
     result = api.dispatch_hourly("secret-value")
 
     assert result["sent"] == 12
-    assert calls == [("connection", None, 50, 0)]
+    assert calls == [("connection", None, 25, 0)]
 
 
 def test_manual_batch_targets_selected_campaign(monkeypatch):
@@ -98,4 +98,4 @@ def test_manual_batch_targets_selected_campaign(monkeypatch):
     result = api.send_campaign_batch(7, 50)
 
     assert result["processed"] == 20
-    assert calls == [(7, 50, 0)]
+    assert calls == [(7, 25, 0)]
