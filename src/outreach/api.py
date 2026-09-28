@@ -449,8 +449,15 @@ def dispatch_hourly(x_cron_secret: str | None = Header(default=None)):
         settings.validate_smtp()
     except RuntimeError as exc:
         raise HTTPException(503, str(exc)) from exc
-    with db.connect() as conn:
-        return process_batch(conn, settings, None, settings.hourly_limit, 0)
+    try:
+        with db.connect() as conn:
+            return process_batch(conn, settings, None, settings.hourly_limit, 0)
+    except psycopg.Error as exc:
+        primary = exc.diag.message_primary or exc.__class__.__name__
+        raise HTTPException(
+            503,
+            f"Falha SQL no processamento ({exc.sqlstate or 'sem código'}): {primary}",
+        ) from exc
 
 
 @app.post("/api/campaigns/{campaign_id}/approve", dependencies=[Depends(auth)])
