@@ -123,7 +123,7 @@ def rebuild_outreach_quality(conn) -> dict:
           LEFT JOIN cnpj.prospectos_qualificados p ON p.cnpj=l.cnpj
           LEFT JOIN intelligence.company_profiles ip ON ip.cnpj=l.cnpj
           LEFT JOIN intelligence.tironi_profiles tp ON tp.cnpj=l.cnpj
-        ), scored AS (
+        ), matched AS (
           SELECT source.*,
             CASE
               WHEN site_domain IS NULL THEN NULL
@@ -132,7 +132,10 @@ def rebuild_outreach_quality(conn) -> dict:
                 OR email_domain LIKE ('%.' || site_domain)
                 OR site_domain LIKE ('%.' || email_domain)
               )
-            END AS domain_matches_site,
+            END AS domain_matches_site
+          FROM source
+        ), scored AS (
+          SELECT matched.*,
             LEAST(100,
               CASE WHEN deliverability_status='valid' THEN 30 ELSE 0 END
               + CASE WHEN COALESCE(risk_score,100)<=10 THEN 15 ELSE 0 END
@@ -146,7 +149,7 @@ def rebuild_outreach_quality(conn) -> dict:
                      WHEN COALESCE(profile_score,0)>=20 THEN 5 ELSE 0 END
               + CASE WHEN domain_matches_site IS TRUE THEN 15 ELSE 0 END
             )::int AS quality_score
-          FROM source
+          FROM matched
         ), decision AS (
           SELECT scored.*,
             (
