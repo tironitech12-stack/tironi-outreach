@@ -510,6 +510,14 @@ def install_dispatch_scheduler(
             conn.execute("CREATE EXTENSION IF NOT EXISTS pg_cron WITH SCHEMA pg_catalog")
             conn.execute("CREATE EXTENSION IF NOT EXISTS pg_net WITH SCHEMA extensions")
             conn.execute("CREATE EXTENSION IF NOT EXISTS supabase_vault")
+            upgraded_campaigns = conn.execute(
+                """
+                UPDATE outreach.campaigns
+                SET daily_limit=%s,updated_at=now()
+                WHERE daily_limit=30
+                """,
+                (settings.daily_limit,),
+            ).rowcount
             row = conn.execute(
                 "SELECT id FROM vault.secrets WHERE name=%s",
                 ("outreach_cron_secret",),
@@ -543,7 +551,11 @@ def install_dispatch_scheduler(
             503,
             f"Falha ao instalar agendador ({exc.sqlstate or 'sem código'}): {primary}",
         ) from exc
-    return {"installed": True, "jobs": jobs}
+    return {
+        "installed": True,
+        "jobs": jobs,
+        "upgraded_campaigns": upgraded_campaigns,
+    }
 
 
 @app.get("/api/dispatch/scheduler-status")
