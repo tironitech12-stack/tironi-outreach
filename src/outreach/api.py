@@ -24,6 +24,7 @@ from .service import (
     audience_count,
     ensure_dispatch_schema,
     ensure_story_templates,
+    inside_send_window,
     normalize_email,
     prepare_campaign,
     render,
@@ -573,7 +574,29 @@ def dispatch_scheduler_status(x_cron_secret: str | None = Header(default=None)):
             LIMIT 10
             """
         ).fetchall()
-    return {"jobs": jobs, "runs": runs, "responses": responses}
+        quota = conn.execute(
+            """
+            SELECT
+              count(*) FILTER (WHERE sent_at >= now() - interval '1 hour') AS sent_last_hour,
+              count(*) FILTER (
+                WHERE status IN ('sending','delivery_uncertain')
+                  AND updated_at >= now() - interval '1 hour'
+              ) AS reserved_last_hour,
+              count(*) FILTER (
+                WHERE status IN ('approved','queued')
+                  AND (scheduled_at IS NULL OR scheduled_at <= now())
+              ) AS due_now,
+              now() AS database_time
+            FROM outreach.messages
+            """
+        ).fetchone()
+    return {
+        "jobs": jobs,
+        "runs": runs,
+        "responses": responses,
+        "quota": quota,
+        "inside_send_window": inside_send_window(settings),
+    }
 
 
 @app.post("/api/campaigns/{campaign_id}/approve", dependencies=[Depends(auth)])
