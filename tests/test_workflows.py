@@ -13,3 +13,4 @@ def test_hourly_schedule_retries_off_peak_and_keeps_database_quota_guard():
     assert "X-Cron-Secret" in workflow
     assert "now() - interval '1 hour'" in worker
     assert "settings.hourly_limit" in worker
+    assert "%s::bigint IS NULL" in worker

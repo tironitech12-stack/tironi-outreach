@@ -64,7 +64,7 @@ def process_one_result(
                      AND (x.sent_at >= %s
                           OR (x.status IN ('sending','delivery_uncertain')
                               AND x.updated_at >= %s))) < %s
-              AND (%s IS NULL OR m.campaign_id=%s)
+              AND (%s::bigint IS NULL OR m.campaign_id=%s::bigint)
             ORDER BY
               CASE coalesce(l.source_payload->>'lead_quality','B')
                 WHEN 'A' THEN 0 ELSE 1
@@ -181,7 +181,7 @@ def queued_for_campaign(conn, campaign_id: int | None) -> int:
         """
         SELECT count(*) AS total
         FROM outreach.messages
-        WHERE (%s IS NULL OR campaign_id=%s)
+        WHERE (%s::bigint IS NULL OR campaign_id=%s::bigint)
           AND status IN ('approved','queued')
           AND (scheduled_at IS NULL OR scheduled_at <= now())
         """,
