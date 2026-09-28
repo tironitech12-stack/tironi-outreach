@@ -203,12 +203,35 @@ def sync_leads(conn, *, commit: bool = True) -> int:
             'qualification_version',p.qualification_version,
             'contact_channel',p.contact_channel,
             'marketing_ready',true,
-            'marketing_ready_at',coalesce(p.qualified_at,now())
+            'marketing_ready_at',coalesce(p.qualified_at,now()),
+            'outreach_eligible',true,
+            'outreach_quality_score',greatest(80,coalesce(p.lead_score,0)),
+            'email_deliverability_status',ev.deliverability_status,
+            'email_risk_score',ev.risk_score,
+            'email_mx_valid',ev.mx_valid,
+            'verified_email_role',ev.email_role,
+            'email_domain_matches_site',true,
+            'fit_score',p.fit_score,
+            'quality_audited_at',now()
           )),'cnpj_etl','ready',now()
         FROM cnpj.prospectos_qualificados p
-        WHERE p.qualification_status = 'qualified' AND p.lead_quality IN ('A', 'B')
+        JOIN intelligence.email_verifications ev ON ev.cnpj=p.cnpj
+        JOIN cnpj.digital_presenca d ON d.cnpj=p.cnpj
+        WHERE p.qualification_status = 'qualified' AND p.lead_quality='A'
           AND p.email IS NOT NULL
           AND btrim(p.email) ~* '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'
+          AND ev.deliverability_status='valid'
+          AND ev.mx_valid IS TRUE
+          AND COALESCE(ev.risk_score,100)<=10
+          AND ev.email_role IN ('sales','personal')
+          AND COALESCE(p.fit_score,p.lead_score,0)>=75
+          AND COALESCE(p.confidence_score,0)>=70
+          AND d.site_valid IS TRUE
+          AND lower(split_part(p.email,'@',2)) = lower(regexp_replace(
+                split_part(regexp_replace(
+                  COALESCE(d.site_final_url,d.site_url,''),'^https?://','','i'
+                ),'/',1),'^www\\.','','i'
+              ))
         ON CONFLICT (cnpj) DO UPDATE SET
           company_name=EXCLUDED.company_name,trade_name=EXCLUDED.trade_name,
           email=EXCLUDED.email,email_domain=EXCLUDED.email_domain,

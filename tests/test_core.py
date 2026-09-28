@@ -65,13 +65,16 @@ class SyncLeadsConnection:
         self.committed = True
 
 
-def test_sync_leads_uses_only_current_qualified_ab_source():
+def test_sync_leads_uses_only_proven_quality_a_source():
     conn = SyncLeadsConnection()
 
     assert sync_leads(conn) == 1
     assert conn.committed
     assert "qualification_status = 'qualified'" in conn.source_query
-    assert "lead_quality IN ('A', 'B')" in conn.source_query
+    assert "p.lead_quality='A'" in conn.source_query
+    assert "intelligence.email_verifications" in conn.source_query
+    assert "d.site_valid IS TRUE" in conn.source_query
+    assert "'outreach_eligible',true" in conn.source_query
     assert "whatsapp_url" in conn.source_query
     assert "jsonb_strip_nulls(jsonb_build_object" in conn.source_query
     assert "to_jsonb(p)" not in conn.source_query
