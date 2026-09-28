@@ -12,6 +12,7 @@ class OutboundEmail:
     html: str | None = None
     open_tracking_url: str | None = None
     click_tracking_base_url: str | None = None
+    transactional: bool = False
 
 
 @dataclass(frozen=True)

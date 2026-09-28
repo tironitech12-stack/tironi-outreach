@@ -54,7 +54,7 @@ def test_hourly_dispatch_accepts_hashed_secret(monkeypatch):
     monkeypatch.setattr(api, "db", FakeDatabase())
     monkeypatch.setattr(
         api,
-        "process_batch",
+        "run_automated_dispatch",
         lambda *_args: {"processed": 0, "sent": 0, "failed": 0},
     )
 
@@ -69,17 +69,15 @@ def test_hourly_dispatch_processes_up_to_hourly_limit(monkeypatch):
     monkeypatch.setattr(api, "db", FakeDatabase())
     monkeypatch.setattr(
         api,
-        "process_batch",
-        lambda conn, settings, campaign_id, limit, interval: calls.append(
-            (conn, campaign_id, limit, interval)
-        )
+        "run_automated_dispatch",
+        lambda conn, settings, limit: calls.append((conn, limit))
         or {"processed": 12, "sent": 12, "failed": 0},
     )
 
     result = api.dispatch_hourly("secret-value")
 
     assert result["sent"] == 12
-    assert calls == [("connection", None, 25, 0)]
+    assert calls == [("connection", 25)]
 
 
 def test_manual_batch_targets_selected_campaign(monkeypatch):

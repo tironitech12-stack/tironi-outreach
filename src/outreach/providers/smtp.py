@@ -17,12 +17,15 @@ def build_message(settings: Settings, email: OutboundEmail) -> EmailMessage:
     msg["Subject"] = email.subject
     msg["Reply-To"] = settings.reply_to or settings.from_email
     msg["Message-ID"] = make_msgid(domain=settings.from_email.split("@")[-1])
-    msg["List-Unsubscribe"] = f"<{email.unsubscribe_url}>"
-    msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
-    msg["Precedence"] = "bulk"
+    if not email.transactional:
+        msg["List-Unsubscribe"] = f"<{email.unsubscribe_url}>"
+        msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+        msg["Precedence"] = "bulk"
     msg["X-Outreach-Message-ID"] = str(email.message_id)
 
-    text = email.text.rstrip() + f"\n\nNão deseja mais receber? {email.unsubscribe_url}\n"
+    text = email.text.rstrip()
+    if not email.transactional:
+        text += f"\n\nNão deseja mais receber? {email.unsubscribe_url}\n"
     msg.set_content(text)
     if email.html:
         html = email.html.replace("{unsubscribe_url}", email.unsubscribe_url)

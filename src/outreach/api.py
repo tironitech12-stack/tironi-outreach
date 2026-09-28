@@ -10,10 +10,12 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
+from .automation import run_automated_dispatch
 from .config import Settings
 from .db import Database
 from .providers.base import OutboundEmail
 from .providers.smtp import SmtpProvider
+from .operational import send_operational_notification
 from .reputation import (
     ReputationSnapshot,
     normalize_sendpulse_event,
@@ -24,6 +26,7 @@ from .security import valid_tracking_token, valid_unsubscribe_token
 from .service import (
     audience_count,
     ensure_dispatch_schema,
+    ensure_automation_schema,
     ensure_story_templates,
     inside_send_window,
     normalize_email,
@@ -619,12 +622,8 @@ def dispatch_hourly(x_cron_secret: str | None = Header(default=None)):
         raise HTTPException(503, str(exc)) from exc
     try:
         with db.connect() as conn:
-            return process_batch(
-                conn,
-                settings,
-                None,
-                min(settings.hourly_limit, MAX_SERVERLESS_BATCH),
-                0,
+            return run_automated_dispatch(
+                conn, settings, min(settings.hourly_limit, MAX_SERVERLESS_BATCH)
             )
     except psycopg.Error as exc:
         primary = exc.diag.message_primary or exc.__class__.__name__
@@ -1290,8 +1289,10 @@ def sendpulse_webhook(events: list[dict], secret: str | None = None):
 
     accepted = 0
     suppressed = 0
+    delivery_failures = 0
     safety_pause: dict | None = None
     with db.connect() as conn:
+        ensure_automation_schema(conn)
         for event in events:
             event_type = normalize_sendpulse_event(event.get("event"))
             if not event_type:
@@ -1348,6 +1349,7 @@ def sendpulse_webhook(events: list[dict], secret: str | None = None):
                     "UPDATE outreach.messages SET status='bounced',updated_at=now() WHERE id=%s",
                     (message["id"],),
                 )
+                delivery_failures += 1
             elif event_type == "spam":
                 conn.execute(
                     "UPDATE outreach.messages SET status='blocked',updated_at=now() WHERE id=%s",
@@ -1421,6 +1423,36 @@ def sendpulse_webhook(events: list[dict], secret: str | None = None):
                 "complaint_rate_percent": round(snapshot.complaint_rate_percent, 3),
             }
         conn.commit()
+        if delivery_failures:
+            send_operational_notification(
+                conn,
+                settings,
+                notification_type="delivery_failure",
+                dedupe_key=f"delivery-failure:{datetime.now():%Y-%m-%d-%H}",
+                subject="[MestreLead] Falha de entrega detectada",
+                body=(
+                    f"A SendPulse informou {delivery_failures} falha(s) de entrega "
+                    "nesta atualização.\n\n"
+                    "Os endereços envolvidos foram bloqueados automaticamente e não "
+                    "receberão os próximos modelos. O consolidado aparecerá no relatório diário."
+                ),
+            )
+        if safety_pause:
+            send_operational_notification(
+                conn,
+                settings,
+                notification_type="reputation_pause",
+                dedupe_key=f"reputation-pause:{datetime.now():%Y-%m-%d-%H}",
+                subject="[MestreLead] Campanhas pausadas por segurança",
+                body=(
+                    "As campanhas foram pausadas automaticamente para proteger a reputação "
+                    "do domínio.\n\n"
+                    f"Motivos: {', '.join(safety_pause['reasons'])}\n"
+                    f"Campanhas pausadas: {safety_pause['campaigns_paused']}\n"
+                    f"Taxa de bounce: {safety_pause['bounce_rate_percent']}%\n"
+                    f"Taxa de reclamação: {safety_pause['complaint_rate_percent']}%\n"
+                ),
+            )
     return {
         "received": len(events),
         "accepted": accepted,
@@ -1432,8 +1464,14 @@ def sendpulse_webhook(events: list[dict], secret: str | None = None):
 @app.post("/api/messages/{message_id}/reply", dependencies=[Depends(auth)])
 def mark_reply(message_id: int):
     with db.connect() as conn:
+        ensure_automation_schema(conn)
         message = conn.execute(
-            "SELECT lead_id FROM outreach.messages WHERE id=%s",
+            """
+            SELECT message.lead_id,message.destination,lead.company_name
+            FROM outreach.messages message
+            JOIN outreach.leads lead ON lead.id=message.lead_id
+            WHERE message.id=%s
+            """,
             (message_id,),
         ).fetchone()
         if not message:
@@ -1455,6 +1493,18 @@ def mark_reply(message_id: int):
             (message["lead_id"],),
         )
         conn.commit()
+        send_operational_notification(
+            conn,
+            settings,
+            notification_type="lead_reply",
+            dedupe_key=f"lead-reply:{message_id}",
+            subject=f"[MestreLead] Resposta recebida — {message['company_name']}",
+            body=(
+                f"O contato {message['destination']} da empresa "
+                f"{message['company_name']} foi marcado como respondido.\n\n"
+                "A cadência desse lead foi interrompida automaticamente."
+            ),
+        )
     return {"replied": True}
 
 

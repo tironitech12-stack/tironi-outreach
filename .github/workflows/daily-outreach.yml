@@ -58,6 +58,8 @@ jobs:
                       "processed": "Processados",
                       "sent": "Aceitos pelo SMTP",
                       "failed": "Falhas",
+                      "synced": "Novos leads A sincronizados",
+                      "prepared_cadence": "Próximos modelos agendados",
                       "queued": "Ainda na fila",
                       "remaining_daily": "Saldo diário",
                       "would_send": "Seriam enviados",

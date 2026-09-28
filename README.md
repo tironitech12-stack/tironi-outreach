@@ -23,6 +23,9 @@ O perfil SMTP precisa estar aprovado e o remetente validado na SendPulse. Config
 - Webhook SendPulse normalizado para bounce, spam e descadastro, com supressão imediata.
 - Pausa preventiva automática em 5% de bounce ou 0,2% de denúncias após amostra mínima.
 - Seleção A-primeiro por score e confiança, mantendo somente 400 mensagens na fila.
+- Cadência automática dos seis modelos narrativos: cada lead A recebe o modelo seguinte
+  após sete dias, sem repetição e com interrupção por resposta, bounce ou descadastro.
+- Relatório operacional diário e alertas de falha enviados para `tironi@tironitech.com`.
 - Oito janelas úteis de até 50 envios/hora, com 72 segundos entre mensagens.
 - API FastAPI e dashboard agregado em JSON.
 - Estrutura preparada para adaptadores futuros.
@@ -105,9 +108,11 @@ Antes de habilitar o envio real:
    GitHub Actions para liberar o agendamento. A variável antiga
    `ENABLE_DAILY_OUTREACH=true` continua aceita por compatibilidade.
 
-Cada lead recebe no máximo um envio inicial e um follow-up após sete dias. Leads
-marcados como `replied` ou presentes em `outreach.suppressions` não recebem o
-follow-up. A lista não reinicia depois disso; apenas novos leads entram na campanha.
+Cada lead A auditado entra na cadência dos modelos 1 a 6. O modelo seguinte é
+preparado somente sete dias após o anterior ter sido enviado ou entregue. Leads
+marcados como `replied`, com bounce permanente ou presentes em
+`outreach.suppressions` não recebem novos modelos. A lista não reinicia depois do
+modelo 6; apenas novos leads entram na primeira etapa.
 Enquanto não houver integração com a caixa de entrada, registre uma resposta com
 `POST /api/messages/{id}/reply` e o cabeçalho `X-API-Key`.
 

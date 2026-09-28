@@ -41,7 +41,7 @@ def process_one_result(
               AND (m.scheduled_at IS NULL OR m.scheduled_at <= now())
               AND (
                 (m.sequence_step=0 AND l.status='ready')
-                OR (m.sequence_step=1 AND l.status='contacted')
+                OR (m.sequence_step>0 AND l.status='contacted')
               )
               AND NOT EXISTS (
                 SELECT 1 FROM outreach.suppressions s

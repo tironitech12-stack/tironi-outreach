@@ -17,6 +17,9 @@ STORY_TEMPLATE_NAMES = (
 )
 STORY_TEMPLATE_SEED_LOCK = 843_176_620_007
 DISPATCH_SCHEMA_LOCK = 843_176_620_008
+AUTOMATION_SCHEMA_LOCK = 843_176_620_010
+AUTOMATED_CADENCE_KEY = "tironi-story-cadence-v1"
+AUTOMATED_CADENCE_NAME = "Cadência automática Tironi Tech"
 
 
 def ensure_story_templates(conn) -> int:
@@ -76,6 +79,210 @@ def ensure_dispatch_schema(conn) -> bool:
     migration = Path(__file__).resolve().parents[2] / "sql" / "008_campaign_audiences.sql"
     conn.execute(migration.read_text(encoding="utf-8"))
     return True
+
+
+def ensure_automation_schema(conn) -> bool:
+    available = conn.execute(
+        """
+        SELECT EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema='outreach' AND table_name='campaigns'
+            AND column_name='cadence_enabled'
+        ) AS available
+        """
+    ).fetchone()["available"]
+    if available:
+        return False
+
+    conn.execute("SELECT pg_advisory_xact_lock(%s)", (AUTOMATION_SCHEMA_LOCK,))
+    available = conn.execute(
+        """
+        SELECT EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema='outreach' AND table_name='campaigns'
+            AND column_name='cadence_enabled'
+        ) AS available
+        """
+    ).fetchone()["available"]
+    if available:
+        return False
+
+    migration = Path(__file__).resolve().parents[2] / "sql" / "010_automated_cadence_notifications.sql"
+    conn.execute(migration.read_text(encoding="utf-8"))
+    return True
+
+
+def story_templates_in_order(conn) -> list[dict]:
+    placeholders = ",".join(["%s"] * len(STORY_TEMPLATE_NAMES))
+    rows = conn.execute(
+        f"""
+        SELECT id,name,subject,text_body,html_body
+        FROM outreach.templates
+        WHERE status='active' AND name IN ({placeholders})
+        """,
+        STORY_TEMPLATE_NAMES,
+    ).fetchall()
+    by_name = {row["name"]: row for row in rows}
+    return [by_name[name] for name in STORY_TEMPLATE_NAMES if name in by_name]
+
+
+def ensure_automated_cadence(conn, settings: Settings, *, commit: bool = True) -> dict:
+    ensure_automation_schema(conn)
+    ensure_story_templates(conn)
+    templates = story_templates_in_order(conn)
+    max_steps = min(max(1, settings.cadence_max_steps), len(STORY_TEMPLATE_NAMES))
+    if len(templates) < max_steps:
+        raise RuntimeError("Modelos da cadência automática não estão completos")
+
+    first = templates[0]
+    campaign = ensure_campaign(
+        conn,
+        AUTOMATED_CADENCE_KEY,
+        AUTOMATED_CADENCE_NAME,
+        first["subject"],
+        first["text_body"],
+        settings.daily_limit,
+        html_template=first["html_body"],
+        commit=False,
+    )
+    campaign = conn.execute(
+        """
+        UPDATE outreach.campaigns
+        SET template_id=%s,cadence_enabled=true,cadence_delay_days=%s,
+            cadence_max_steps=%s,audience_mode='quality',
+            audience_qualities=ARRAY['A']::text[],requires_approval=false,
+            status='active',daily_limit=%s,updated_at=now()
+        WHERE id=%s
+        RETURNING *
+        """,
+        (
+            first["id"],
+            max(1, settings.cadence_delay_days),
+            max_steps,
+            settings.daily_limit,
+            campaign["id"],
+        ),
+    ).fetchone()
+    if commit:
+        conn.commit()
+    return campaign
+
+
+def prepare_cadence_messages(
+    conn,
+    campaign_id: int,
+    settings: Settings,
+    *,
+    commit: bool = True,
+) -> int:
+    campaign = conn.execute(
+        """
+        SELECT * FROM outreach.campaigns
+        WHERE id=%s AND channel='email' AND cadence_enabled=true
+        """,
+        (campaign_id,),
+    ).fetchone()
+    if not campaign:
+        raise ValueError("Cadência automática de e-mail não encontrada")
+
+    templates = story_templates_in_order(conn)[: int(campaign["cadence_max_steps"])]
+    if not templates:
+        return 0
+    values_sql = ",".join(["(%s::smallint,%s::bigint,%s::text,%s::text,%s::text)"] * len(templates))
+    template_params: list[object] = []
+    for step, template in enumerate(templates):
+        template_params.extend(
+            [step, template["id"], template["subject"], template["text_body"], template["html_body"]]
+        )
+
+    queue_target = max(1, int(settings.prepared_queue_target))
+    company_sql = "coalesce(nullif(candidate.trade_name,''),candidate.company_name,'sua empresa')"
+    reason_sql = "coalesce(candidate.company_name,'')"
+    cnpj_sql = "coalesce(candidate.cnpj::text,'')"
+
+    def rendered(column: str) -> str:
+        return (
+            f"replace(replace(replace(template.{column},'{{empresa}}',{company_sql}),"
+            f"'{{razao_social}}',{reason_sql}),'{{cnpj}}',{cnpj_sql})"
+        )
+
+    result = conn.execute(
+        f"""
+        WITH template_sequence(step,template_id,subject,text_body,html_body) AS (
+          VALUES {values_sql}
+        ), queue_capacity AS (
+          SELECT greatest(
+            %s - count(*) FILTER (
+              WHERE status IN ('pending_approval','approved','queued','sending',
+                               'delivery_uncertain')
+            ),
+            0
+          )::integer AS available
+          FROM outreach.messages
+          WHERE campaign_id=%s
+        ), lead_progress AS (
+          SELECT l.*,latest.sequence_step AS last_step,latest.status AS last_status,
+            latest.sent_at AS last_sent_at
+          FROM outreach.leads l
+          LEFT JOIN LATERAL (
+            SELECT m.sequence_step,m.status,m.sent_at
+            FROM outreach.messages m
+            WHERE m.campaign_id=%s AND m.lead_id=l.id AND m.channel='email'
+            ORDER BY m.sequence_step DESC,m.id DESC
+            LIMIT 1
+          ) latest ON true
+          WHERE l.status IN ('ready','contacted') AND l.email IS NOT NULL
+            AND l.source_payload->>'lead_quality'='A'
+            AND COALESCE((l.source_payload->>'outreach_eligible')::boolean,false)
+            AND l.contact_role NOT IN ('finance','accounting')
+            AND NOT EXISTS (
+              SELECT 1 FROM outreach.suppressions suppression
+              WHERE suppression.channel='email'
+                AND lower(suppression.destination)=lower(l.email)
+            )
+        ), candidates AS (
+          SELECT progress.*,
+            coalesce(progress.last_step + 1,0)::smallint AS next_step
+          FROM lead_progress progress
+          WHERE coalesce(progress.last_step + 1,0) < %s
+            AND (
+              progress.last_step IS NULL
+              OR (
+                progress.last_status IN ('sent','delivered')
+                AND progress.last_sent_at <= now()-make_interval(days => %s)
+              )
+            )
+          ORDER BY progress.lead_score DESC NULLS LAST,
+            progress.confidence_score DESC NULLS LAST,
+            CASE progress.contact_role WHEN 'sales' THEN 0 WHEN 'general' THEN 1 ELSE 2 END,
+            progress.id
+          LIMIT (SELECT available FROM queue_capacity)
+        )
+        INSERT INTO outreach.messages
+          (campaign_id,lead_id,channel,destination,destination_domain,subject,
+           body_text,body_html,status,scheduled_at,sequence_step,template_id)
+        SELECT %s,candidate.id,'email',candidate.email,candidate.email_domain,
+          {rendered('subject')},
+          {rendered('text_body')},
+          {rendered('html_body')},
+          'queued',now(),candidate.next_step,template.template_id
+        FROM candidates candidate
+        JOIN template_sequence template ON template.step=candidate.next_step
+        ON CONFLICT (campaign_id,lead_id,channel,sequence_step) DO NOTHING
+        """,
+        (
+            *template_params,
+            queue_target,
+            campaign_id,
+            campaign_id,
+            len(templates),
+            max(1, int(campaign["cadence_delay_days"])),
+            campaign_id,
+        ),
+    )
+    if commit:
+        conn.commit()
+    return result.rowcount
 
 
 def audience_filter(campaign: dict) -> tuple[str, tuple]:
