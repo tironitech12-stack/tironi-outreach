@@ -17,7 +17,12 @@ from outreach.reputation import (
     permanent_suppression_reason,
     reputation_pause_reasons,
 )
-from outreach.security import unsubscribe_token, valid_unsubscribe_token
+from outreach.security import (
+    tracking_token,
+    unsubscribe_token,
+    valid_tracking_token,
+    valid_unsubscribe_token,
+)
 from outreach.service import (
     contact_role,
     normalize_email,
@@ -108,10 +113,45 @@ def test_html_email_has_text_fallback_and_unsubscribe_headers():
     )
 
 
+def test_html_email_adds_first_party_open_and_click_tracking():
+    settings = SimpleNamespace(
+        from_name="Tironi Tech",
+        from_email="tironi@tironitech.com",
+        reply_to="tironi@tironitech.com",
+    )
+    email = OutboundEmail(
+        message_id=42,
+        to="contato@empresa.com.br",
+        subject="Uma ideia",
+        text="Olá.",
+        unsubscribe_url="https://example.com/unsubscribe/42",
+        html=(
+            '<html><body><a href="https://tironitech.com/servicos">Conhecer</a>'
+            '<a href="{unsubscribe_url}">Descadastrar</a></body></html>'
+        ),
+        open_tracking_url="https://api.example.com/t/o/42.gif?token=open",
+        click_tracking_base_url="https://api.example.com/t/c/42?token=click",
+    )
+
+    html = build_message(settings, email).get_body(preferencelist=("html",)).get_content()
+
+    assert "api.example.com/t/c/42?token=click&url=" in html
+    assert "tironitech.com%2Fservicos" in html
+    assert 'href="https://example.com/unsubscribe/42"' in html
+    assert 'src="https://api.example.com/t/o/42.gif?token=open"' in html
+
+
 def test_unsubscribe_signature():
     token = unsubscribe_token(42, "a@b.com", "secret")
     assert valid_unsubscribe_token(42, "a@b.com", token, "secret")
     assert not valid_unsubscribe_token(43, "a@b.com", token, "secret")
+
+
+def test_tracking_signature_is_bound_to_message_destination_and_event():
+    token = tracking_token(42, "a@b.com", "open", "secret")
+    assert valid_tracking_token(42, "a@b.com", "open", token, "secret")
+    assert not valid_tracking_token(42, "a@b.com", "click", token, "secret")
+    assert not valid_tracking_token(42, "outro@b.com", "open", token, "secret")
 
 
 def test_sendpulse_event_names_are_normalized_and_suppressed_safely():
@@ -207,6 +247,7 @@ def test_prepare_campaign_counts_only_new_messages():
     assert prepare_campaign(conn, 7, settings) == 0
     assert "WHEN 'A' THEN 0" in conn.selection_query
     assert "l.lead_score DESC NULLS LAST" in conn.selection_query
+    assert "outreach_eligible" in conn.selection_query
     assert "PREPARED_QUEUE_TARGET" not in conn.selection_query
 
 

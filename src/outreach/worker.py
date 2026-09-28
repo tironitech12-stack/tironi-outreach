@@ -7,7 +7,7 @@ from .config import Settings
 from .db import Database
 from .providers.base import OutboundEmail
 from .providers.smtp import DryRunProvider, SmtpProvider
-from .security import unsubscribe_token
+from .security import tracking_token, unsubscribe_token
 from .service import inside_send_window
 
 log = logging.getLogger(__name__)
@@ -37,6 +37,7 @@ def process_one_result(
             WHERE m.status IN ('approved','queued')
               AND c.status='active'
               AND l.contact_role NOT IN ('finance','accounting')
+              AND COALESCE((l.source_payload->>'outreach_eligible')::boolean,false)
               AND (m.scheduled_at IS NULL OR m.scheduled_at <= now())
               AND (
                 (m.sequence_step=0 AND l.status='ready')
@@ -98,6 +99,12 @@ def process_one_result(
         )
     token = unsubscribe_token(row["id"], row["destination"], settings.unsubscribe_secret)
     url = f"{settings.public_base_url}/unsubscribe/{row['id']}?token={token}"
+    open_token = tracking_token(
+        row["id"], row["destination"], "open", settings.unsubscribe_secret
+    )
+    click_token = tracking_token(
+        row["id"], row["destination"], "click", settings.unsubscribe_secret
+    )
     provider_name = "dry_run" if settings.dry_run else settings.email_provider
     provider = DryRunProvider() if settings.dry_run else SmtpProvider(settings)
     result = provider.send(
@@ -108,6 +115,8 @@ def process_one_result(
             row["body_text"],
             url,
             row.get("body_html"),
+            f"{settings.public_base_url}/t/o/{row['id']}.gif?token={open_token}",
+            f"{settings.public_base_url}/t/c/{row['id']}?token={click_token}",
         )
     )
     if result.accepted:

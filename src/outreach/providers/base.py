@@ -10,6 +10,8 @@ class OutboundEmail:
     text: str
     unsubscribe_url: str
     html: str | None = None
+    open_tracking_url: str | None = None
+    click_tracking_base_url: str | None = None
 
 
 @dataclass(frozen=True)

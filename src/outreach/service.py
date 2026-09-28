@@ -365,6 +365,7 @@ def prepare_campaign(
           SELECT l.*
           FROM outreach.leads l
           WHERE l.status='ready' AND l.email IS NOT NULL
+            AND COALESCE((l.source_payload->>'outreach_eligible')::boolean,false)
             AND l.contact_role NOT IN ('finance','accounting')
             AND NOT EXISTS (
               SELECT 1 FROM outreach.suppressions s

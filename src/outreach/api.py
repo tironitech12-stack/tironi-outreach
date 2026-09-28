@@ -3,10 +3,11 @@ from datetime import datetime
 import hashlib
 import hmac
 from typing import Literal
+from urllib.parse import urlparse
 
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from .config import Settings
@@ -19,7 +20,7 @@ from .reputation import (
     permanent_suppression_reason,
     reputation_pause_reasons,
 )
-from .security import valid_unsubscribe_token
+from .security import valid_tracking_token, valid_unsubscribe_token
 from .service import (
     audience_count,
     ensure_dispatch_schema,
@@ -36,6 +37,9 @@ app = FastAPI(title="Tironi Outreach", version="1.0.0")
 settings = Settings()
 db = Database(settings.database_url)
 MAX_SERVERLESS_BATCH = 25
+TRACKING_GIF = bytes.fromhex(
+    "47494638396101000100800000ffffff00000021f90401000000002c00000000010001000002024401003b"
+)
 
 
 def auth(x_api_key: str | None = Header(default=None)):
@@ -51,6 +55,155 @@ def cron_authorized(supplied: str) -> bool:
         hashlib.sha256(supplied.encode()).hexdigest(), settings.cron_secret_sha256
     )
     return raw_match or digest_match
+
+
+def quality_snapshot(conn) -> dict:
+    row = conn.execute(
+        """
+        SELECT
+          count(*) AS total,
+          count(*) FILTER (
+            WHERE COALESCE((source_payload->>'outreach_eligible')::boolean,false)
+          ) AS eligible,
+          count(*) FILTER (
+            WHERE source_payload->>'email_deliverability_status'='valid'
+          ) AS technically_valid,
+          count(*) FILTER (
+            WHERE source_payload->>'email_domain_matches_site'='true'
+          ) AS domain_confirmed,
+          count(*) FILTER (
+            WHERE source_payload->>'verified_email_role' IN ('sales','personal')
+          ) AS useful_mailbox,
+          count(*) FILTER (
+            WHERE COALESCE((source_payload->>'outreach_quality_score')::int,0) >= 70
+          ) AS quality_score_70,
+          count(*) FILTER (
+            WHERE source_payload->>'email_domain_matches_site'='false'
+          ) AS domain_mismatch,
+          count(*) FILTER (
+            WHERE source_payload->>'email_deliverability_status' IN ('risky','invalid','unknown')
+          ) AS risky_or_invalid,
+          count(*) FILTER (
+            WHERE NOT (source_payload ? 'outreach_eligible')
+          ) AS awaiting_audit
+        FROM outreach.leads
+        """
+    ).fetchone()
+    return dict(row)
+
+
+def rebuild_outreach_quality(conn) -> dict:
+    result = conn.execute(
+        """
+        WITH source AS (
+          SELECT
+            l.id,
+            l.email_domain,
+            l.lead_score,
+            l.confidence_score,
+            ev.deliverability_status,
+            ev.risk_score,
+            ev.mx_valid,
+            ev.email_role,
+            ip.profile_score,
+            ip.data_confidence_score,
+            COALESCE(tp.tironi_score,l.lead_score,0) AS fit_score,
+            NULLIF(
+              lower(regexp_replace(
+                split_part(regexp_replace(
+                  COALESCE(p.site_final_url,p.site_url,''),
+                  '^https?://','','i'
+                ),'/',1),
+                '^www\\.','','i'
+              )),
+              ''
+            ) AS site_domain
+          FROM outreach.leads l
+          LEFT JOIN intelligence.email_verifications ev ON ev.cnpj=l.cnpj
+          LEFT JOIN cnpj.prospectos_qualificados p ON p.cnpj=l.cnpj
+          LEFT JOIN intelligence.company_profiles ip ON ip.cnpj=l.cnpj
+          LEFT JOIN intelligence.tironi_profiles tp ON tp.cnpj=l.cnpj
+        ), scored AS (
+          SELECT source.*,
+            CASE
+              WHEN site_domain IS NULL THEN NULL
+              ELSE (
+                email_domain=site_domain
+                OR email_domain LIKE ('%.' || site_domain)
+                OR site_domain LIKE ('%.' || email_domain)
+              )
+            END AS domain_matches_site,
+            LEAST(100,
+              CASE WHEN deliverability_status='valid' THEN 30 ELSE 0 END
+              + CASE WHEN COALESCE(risk_score,100)<=10 THEN 15 ELSE 0 END
+              + CASE WHEN mx_valid IS TRUE THEN 10 ELSE 0 END
+              + CASE WHEN email_role='sales' THEN 15
+                     WHEN email_role='personal' THEN 12 ELSE 0 END
+              + CASE WHEN fit_score>=80 THEN 20
+                     WHEN fit_score>=75 THEN 15
+                     WHEN fit_score>=70 THEN 10 ELSE 0 END
+              + CASE WHEN COALESCE(profile_score,0)>=40 THEN 10
+                     WHEN COALESCE(profile_score,0)>=20 THEN 5 ELSE 0 END
+              + CASE WHEN domain_matches_site IS TRUE THEN 15 ELSE 0 END
+            )::int AS quality_score
+          FROM source
+        ), decision AS (
+          SELECT scored.*,
+            (
+              deliverability_status='valid'
+              AND mx_valid IS TRUE
+              AND COALESCE(risk_score,100)<=10
+              AND email_role IN ('sales','personal')
+              AND email_domain NOT IN (
+                'gmail.com','googlemail.com','hotmail.com','outlook.com','outlook.com.br',
+                'live.com','yahoo.com','yahoo.com.br','uol.com.br','terra.com.br',
+                'bol.com.br','icloud.com','proton.me','protonmail.com','ig.com.br'
+              )
+              AND fit_score>=75
+              AND COALESCE(confidence_score,0)>=70
+              AND domain_matches_site IS TRUE
+              AND quality_score>=75
+            ) AS eligible
+          FROM scored
+        )
+        UPDATE outreach.leads l
+        SET source_payload = l.source_payload || jsonb_strip_nulls(jsonb_build_object(
+              'outreach_eligible',d.eligible,
+              'outreach_quality_score',d.quality_score,
+              'email_deliverability_status',d.deliverability_status,
+              'email_risk_score',d.risk_score,
+              'email_mx_valid',d.mx_valid,
+              'verified_email_role',d.email_role,
+              'site_domain',d.site_domain,
+              'email_domain_matches_site',d.domain_matches_site,
+              'profile_score',d.profile_score,
+              'data_confidence_score',d.data_confidence_score,
+              'fit_score',d.fit_score,
+              'quality_audited_at',now()
+            )),
+            updated_at=now()
+        FROM decision d
+        WHERE l.id=d.id
+        """
+    )
+    canceled = conn.execute(
+        """
+        UPDATE outreach.messages m
+        SET status='canceled',
+            last_error='Retido pelo controle de qualidade do lead',
+            updated_at=now()
+        FROM outreach.leads l
+        WHERE l.id=m.lead_id
+          AND m.status IN ('pending_approval','approved','queued')
+          AND NOT COALESCE((l.source_payload->>'outreach_eligible')::boolean,false)
+        """
+    ).rowcount
+    conn.commit()
+    return {
+        "audited": max(0, result.rowcount),
+        "messages_held": max(0, canceled),
+        **quality_snapshot(conn),
+    }
 
 
 class CampaignIn(BaseModel):
@@ -611,6 +764,21 @@ def dispatch_scheduler_status(x_cron_secret: str | None = Header(default=None)):
     }
 
 
+@app.get("/api/quality", dependencies=[Depends(auth)])
+def outreach_quality():
+    with db.connect() as conn:
+        return {"quality": quality_snapshot(conn)}
+
+
+@app.post("/api/quality/rebuild")
+def rebuild_quality(x_cron_secret: str | None = Header(default=None)):
+    supplied = x_cron_secret or ""
+    if not cron_authorized(supplied):
+        raise HTTPException(401, "Cron não autorizado")
+    with db.connect() as conn:
+        return rebuild_outreach_quality(conn)
+
+
 @app.post("/api/campaigns/{campaign_id}/approve", dependencies=[Depends(auth)])
 def approve_campaign(campaign_id: int):
     with db.connect() as conn:
@@ -666,6 +834,12 @@ def contacts(
               coalesce(l.lead_score, 0) AS score,
               coalesce(l.confidence_score, 0) AS confidence_score,
               coalesce(l.source_payload->>'lead_quality', 'B') AS lead_quality,
+              coalesce((l.source_payload->>'outreach_eligible')::boolean, false) AS outreach_eligible,
+              coalesce(nullif(l.source_payload->>'outreach_quality_score', '')::numeric, 0) AS outreach_quality_score,
+              coalesce(l.source_payload->>'email_deliverability_status', 'nao_auditado') AS email_deliverability_status,
+              coalesce(l.source_payload->>'verified_email_role', l.contact_role, 'desconhecido') AS verified_email_role,
+              (l.source_payload->>'email_domain_matches_site')::boolean AS email_domain_matches_site,
+              coalesce(nullif(l.source_payload->>'fit_score', '')::numeric, l.lead_score, 0) AS fit_score,
               coalesce(nullif(l.source_payload #>> '{{sinais,intelligence_profile,profile_score}}', '')::numeric, 0) AS profile_score,
               coalesce(nullif(l.source_payload #>> '{{sinais,intelligence_profile,data_confidence_score}}', '')::numeric, 0) AS data_confidence_score,
               coalesce(l.source_payload->'qualification_reasons', '[]'::jsonb) AS qualification_reasons,
@@ -721,6 +895,7 @@ def contacts(
                 "public_profile": 0,
                 "average_score": 0,
             }
+        totals.update(quality_snapshot(conn))
         filtered = totals["total"]
         if query_text:
             filtered = conn.execute(
@@ -1315,6 +1490,77 @@ def resolve_delivery(message_id: int, data: DeliveryResolutionIn):
             )
         conn.commit()
     return {"resolved": True, "delivered": data.delivered}
+
+
+def record_tracking_event(
+    conn,
+    message_id: int,
+    event: str,
+    token: str,
+    provider_event_id: str,
+    payload: dict | None = None,
+) -> None:
+    row = conn.execute(
+        "SELECT destination FROM outreach.messages WHERE id=%s",
+        (message_id,),
+    ).fetchone()
+    if (
+        not row
+        or not settings.unsubscribe_secret
+        or not valid_tracking_token(
+            message_id,
+            row["destination"],
+            event,
+            token,
+            settings.unsubscribe_secret,
+        )
+    ):
+        raise HTTPException(400, "Link de rastreamento inválido")
+    conn.execute(
+        """
+        INSERT INTO outreach.events
+          (message_id,event_type,provider_event_id,payload,occurred_at)
+        VALUES (%s,%s,%s,%s::jsonb,now())
+        ON CONFLICT (provider_event_id) DO NOTHING
+        """,
+        (message_id, f"{event}ed", provider_event_id, json.dumps(payload or {})),
+    )
+    conn.commit()
+
+
+@app.get("/t/o/{message_id}.gif")
+def track_open(message_id: int, token: str):
+    with db.connect() as conn:
+        record_tracking_event(
+            conn,
+            message_id,
+            "open",
+            token,
+            f"internal-open-{message_id}",
+        )
+    return Response(
+        content=TRACKING_GIF,
+        media_type="image/gif",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )
+
+
+@app.get("/t/c/{message_id}")
+def track_click(message_id: int, token: str, url: str):
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(400, "Destino inválido")
+    fingerprint = hashlib.sha256(url.encode()).hexdigest()[:20]
+    with db.connect() as conn:
+        record_tracking_event(
+            conn,
+            message_id,
+            "click",
+            token,
+            f"internal-click-{message_id}-{fingerprint}",
+            {"url": url},
+        )
+    return RedirectResponse(url, status_code=302)
 
 
 @app.api_route(

@@ -10,6 +10,16 @@ def flag(name: str, default: str = "false") -> bool:
     return os.getenv(name, default).lower() in {"1", "true", "yes", "on"}
 
 
+def deployed_base_url() -> str:
+    explicit = os.getenv("PUBLIC_BASE_URL", "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+    vercel_host = os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "").strip()
+    if vercel_host:
+        return f"https://{vercel_host}".rstrip("/")
+    return "http://localhost:8000"
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str = os.getenv("DATABASE_URL", "postgresql://cnpj:cnpj@localhost:5432/cnpj")
@@ -24,7 +34,7 @@ class Settings:
     from_email: str = os.getenv("OUTREACH_FROM_EMAIL", "")
     from_name: str = os.getenv("OUTREACH_FROM_NAME", "Paulo | Tironi Tech")
     reply_to: str = os.getenv("OUTREACH_REPLY_TO", "")
-    public_base_url: str = os.getenv("PUBLIC_BASE_URL", "http://localhost:8000").rstrip("/")
+    public_base_url: str = deployed_base_url()
     unsubscribe_secret: str = os.getenv("UNSUBSCRIBE_SECRET", "")
     api_key: str = os.getenv("API_KEY", "")
     cron_secret: str = os.getenv("CRON_SECRET") or os.getenv("UNSUBSCRIBE_SECRET", "")
