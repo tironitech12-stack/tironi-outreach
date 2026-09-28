@@ -775,8 +775,15 @@ def rebuild_quality(x_cron_secret: str | None = Header(default=None)):
     supplied = x_cron_secret or ""
     if not cron_authorized(supplied):
         raise HTTPException(401, "Cron não autorizado")
-    with db.connect() as conn:
-        return rebuild_outreach_quality(conn)
+    try:
+        with db.connect() as conn:
+            return rebuild_outreach_quality(conn)
+    except psycopg.Error as exc:
+        primary = exc.diag.message_primary or exc.__class__.__name__
+        raise HTTPException(
+            503,
+            f"Falha ao auditar qualidade ({exc.sqlstate or 'sem código'}): {primary}",
+        ) from exc
 
 
 @app.post("/api/campaigns/{campaign_id}/approve", dependencies=[Depends(auth)])

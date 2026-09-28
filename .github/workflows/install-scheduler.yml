@@ -36,6 +36,7 @@ jobs:
 
       - name: Auditar qualidade e reter contatos inseguros
         run: |
+          set -o pipefail
           curl --silent --show-error --fail-with-body \
             --max-time 120 \
             --request POST \
