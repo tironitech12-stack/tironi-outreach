@@ -524,7 +524,7 @@ def install_dispatch_scheduler(x_cron_secret: str | None = Header(default=None))
                 "SELECT cron.schedule(%s,%s,%s)",
                 (
                     "tironi-outreach-every-15-min",
-                    "*/15 12-19 * * 1-5",
+                    "*/5 * * * 1-5",
                     command,
                 ),
             )
@@ -540,6 +540,37 @@ def install_dispatch_scheduler(x_cron_secret: str | None = Header(default=None))
             f"Falha ao instalar agendador ({exc.sqlstate or 'sem código'}): {primary}",
         ) from exc
     return {"installed": True, "jobs": jobs}
+
+
+@app.get("/api/dispatch/scheduler-status")
+def dispatch_scheduler_status(x_cron_secret: str | None = Header(default=None)):
+    supplied = x_cron_secret or ""
+    if not cron_authorized(supplied):
+        raise HTTPException(401, "Cron não autorizado")
+    with db.connect() as conn:
+        jobs = conn.execute(
+            "SELECT jobid,jobname,schedule,active FROM cron.job WHERE jobname=%s",
+            ("tironi-outreach-every-15-min",),
+        ).fetchall()
+        runs = conn.execute(
+            """
+            SELECT status,return_message,start_time,end_time
+            FROM cron.job_run_details
+            WHERE jobid IN (SELECT jobid FROM cron.job WHERE jobname=%s)
+            ORDER BY start_time DESC
+            LIMIT 10
+            """,
+            ("tironi-outreach-every-15-min",),
+        ).fetchall()
+        responses = conn.execute(
+            """
+            SELECT status_code,timed_out,error_msg,created
+            FROM net._http_response
+            ORDER BY created DESC
+            LIMIT 10
+            """
+        ).fetchall()
+    return {"jobs": jobs, "runs": runs, "responses": responses}
 
 
 @app.post("/api/campaigns/{campaign_id}/approve", dependencies=[Depends(auth)])

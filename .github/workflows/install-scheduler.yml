@@ -12,6 +12,7 @@ jobs:
     timeout-minutes: 5
     env:
       INSTALL_URL: ${{ vars.PUBLIC_BASE_URL || 'https://tironi-outreach.vercel.app' }}/api/dispatch/install-scheduler
+      STATUS_URL: ${{ vars.PUBLIC_BASE_URL || 'https://tironi-outreach.vercel.app' }}/api/dispatch/scheduler-status
       CRON_SECRET: ${{ secrets.CRON_SECRET }}
     steps:
       - name: Instalar e confirmar relógio no banco
@@ -24,3 +25,10 @@ jobs:
             --header "X-Cron-Secret: $CRON_SECRET" \
             --header "Content-Type: application/json" \
             "$INSTALL_URL" | tee scheduler-result.json
+
+      - name: Consultar estado do relógio
+        run: |
+          curl --silent --show-error --fail-with-body \
+            --max-time 30 \
+            --header "X-Cron-Secret: $CRON_SECRET" \
+            "$STATUS_URL" | tee scheduler-status.json
