@@ -26,7 +26,8 @@ O perfil SMTP precisa estar aprovado e o remetente validado na SendPulse. Config
 - Cadência automática dos seis modelos narrativos: cada lead A recebe o modelo seguinte
   após sete dias, sem repetição e com interrupção por resposta, bounce ou descadastro.
 - Relatório operacional diário e alertas de falha enviados para `tironi@tironitech.com`.
-- Oito janelas úteis de até 50 envios/hora, com 72 segundos entre mensagens.
+- Despacho 24 horas por dia, sete dias por semana, com trava transacional de até
+  50 envios/hora, 400/dia e 2/dia por domínio.
 - API FastAPI e dashboard agregado em JSON.
 - Estrutura preparada para adaptadores futuros.
 - Modelos narrativos são carregados de forma idempotente na primeira consulta à
@@ -87,15 +88,19 @@ Somente depois de testes, troque:
 DRY_RUN=false
 ```
 
-O worker envia apenas no horário configurado e respeita todos os limites.
+O worker opera continuamente e respeita todos os limites. Para reativar uma janela
+de horário específica, use `SEND_24_HOURS=false`, `SEND_START_HOUR` e
+`SEND_END_HOUR`.
 
 ## Envio horário pelo GitHub Actions
 
 O workflow `Envio horário dos melhores leads` conecta ao PostgreSQL definido em
 `DATABASE_URL`, sincroniza a base, mantém uma fila curta ordenada por qualidade A,
 score e confiança e processa até 50 mensagens por hora, espaçadas em 72 segundos.
-Ele roda de segunda a sexta, em oito janelas entre 09:00 e 17:00 no horário de São
-Paulo, respeitando o teto gratuito de 400 mensagens por dia.
+Ele roda em segundo plano a cada 15 minutos, 24 horas por dia e sete dias por
+semana, independentemente do navegador. A trava transacional do banco impede
+ultrapassar 50 mensagens em qualquer período móvel de uma hora e mantém o teto
+de 400 mensagens por dia.
 
 Antes de habilitar o envio real:
 

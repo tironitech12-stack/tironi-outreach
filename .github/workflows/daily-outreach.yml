@@ -5,7 +5,7 @@ on:
     # Tentativas fora do minuto zero evitam o pico do scheduler do GitHub.
     # A trava transacional no banco limita o total real a 50 em qualquer hora,
     # mesmo que mais de uma tentativa seja iniciada.
-    - cron: "7,22,37,52 12-19 * * 1-5"
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -49,7 +49,7 @@ jobs:
 
           result_path = Path("hourly-result.json")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              summary.write("## Janela horária Tironi Tech\n")
+              summary.write("## Despacho contínuo Tironi Tech\n")
               if not result_path.exists():
                   summary.write("A execução terminou antes de gerar o resultado.\n")
               else:

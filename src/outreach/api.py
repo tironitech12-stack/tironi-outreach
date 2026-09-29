@@ -691,7 +691,7 @@ def install_dispatch_scheduler(
                 "SELECT cron.schedule(%s,%s,%s)",
                 (
                     "tironi-outreach-every-15-min",
-                    "*/5 * * * 1-5",
+                    "7,22,37,52 * * * *",
                     command,
                 ),
             )
@@ -1271,6 +1271,7 @@ def operational_settings():
             "daily_limit": settings.daily_limit,
             "hourly_limit": settings.hourly_limit,
             "domain_daily_limit": settings.domain_daily_limit,
+            "send_24_hours": settings.send_24_hours,
             "send_interval_seconds": settings.send_interval_seconds,
             "send_start_hour": settings.send_start_hour,
             "send_end_hour": settings.send_end_hour,

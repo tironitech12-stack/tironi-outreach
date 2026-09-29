@@ -25,12 +25,24 @@ from outreach.security import (
 )
 from outreach.service import (
     contact_role,
+    inside_send_window,
     normalize_email,
     prepare_campaign,
     prepare_followups,
     render,
     sync_leads,
 )
+
+
+def test_24_hour_mode_ignores_legacy_business_hours():
+    settings = SimpleNamespace(
+        send_24_hours=True,
+        send_start_hour=9,
+        send_end_hour=17,
+        timezone="America/Sao_Paulo",
+    )
+
+    assert inside_send_window(settings)
 
 
 def test_email_normalization():

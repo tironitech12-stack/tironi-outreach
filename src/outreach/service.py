@@ -715,5 +715,13 @@ def prepare_followups(
 
 
 def inside_send_window(settings: Settings) -> bool:
+    if getattr(settings, "send_24_hours", False):
+        return True
     hour = datetime.now(ZoneInfo(settings.timezone)).hour
-    return settings.send_start_hour <= hour < settings.send_end_hour
+    start = settings.send_start_hour
+    end = settings.send_end_hour
+    if start == end:
+        return True
+    if start < end:
+        return start <= hour < end
+    return hour >= start or hour < end
