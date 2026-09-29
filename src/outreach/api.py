@@ -1189,6 +1189,8 @@ def queue_status():
               m.subject,
               m.scheduled_at,
               m.sent_at,
+              m.delivered_at,
+              m.replied_at,
               m.status,
               m.updated_at,
               m.provider,
@@ -1196,11 +1198,45 @@ def queue_status():
               coalesce(l.lead_score,0) AS score,
               coalesce(l.confidence_score,0) AS confidence_score,
               coalesce(l.contact_role,'general') AS contact_role,
-              coalesce(l.source_payload->>'lead_quality','B') AS lead_quality
+              coalesce(l.source_payload->>'lead_quality','B') AS lead_quality,
+              coalesce(tracking.opens,0) AS opens,
+              tracking.first_opened_at,
+              tracking.last_opened_at,
+              coalesce(tracking.clicks,0) AS clicks,
+              tracking.first_clicked_at,
+              tracking.last_clicked_at,
+              tracking.last_clicked_url
             FROM outreach.messages m
             JOIN outreach.leads l ON l.id=m.lead_id
             JOIN outreach.campaigns c ON c.id=m.campaign_id
             LEFT JOIN outreach.templates t ON t.id=c.template_id
+            LEFT JOIN LATERAL (
+              SELECT
+                count(*) FILTER (WHERE e.event_type IN ('open','opened')) AS opens,
+                min(e.occurred_at) FILTER (
+                  WHERE e.event_type IN ('open','opened')
+                ) AS first_opened_at,
+                max(e.occurred_at) FILTER (
+                  WHERE e.event_type IN ('open','opened')
+                ) AS last_opened_at,
+                count(*) FILTER (WHERE e.event_type IN ('click','clicked')) AS clicks,
+                min(e.occurred_at) FILTER (
+                  WHERE e.event_type IN ('click','clicked')
+                ) AS first_clicked_at,
+                max(e.occurred_at) FILTER (
+                  WHERE e.event_type IN ('click','clicked')
+                ) AS last_clicked_at,
+                (
+                  SELECT clicked.payload->>'url'
+                  FROM outreach.events clicked
+                  WHERE clicked.message_id=m.id
+                    AND clicked.event_type IN ('click','clicked')
+                  ORDER BY clicked.occurred_at DESC,clicked.id DESC
+                  LIMIT 1
+                ) AS last_clicked_url
+              FROM outreach.events e
+              WHERE e.message_id=m.id
+            ) tracking ON true
             WHERE m.status <> 'canceled'
             ORDER BY
               CASE WHEN m.status IN ('sending','approved','queued','pending_approval')
@@ -1277,6 +1313,13 @@ def operational_settings():
             "send_end_hour": settings.send_end_hour,
             "timezone": settings.timezone,
             "dry_run": settings.dry_run,
+            "sendpulse_webhook_configured": bool(settings.sendpulse_webhook_secret),
+            "inbox_sync_enabled": settings.inbox_sync_enabled,
+            "inbox_configured": bool(
+                settings.imap_host
+                and settings.imap_username
+                and settings.imap_password
+            ),
         }
     }
 
@@ -1299,6 +1342,7 @@ def sendpulse_webhook(events: list[dict], secret: str | None = None):
             if not event_type:
                 continue
             recipient = str(event.get("recipient") or event.get("email") or "")
+            subject = str(event.get("subject") or "")
             provider_message_id = str(event.get("message_id") or event.get("task_id") or "")
             message = None
             if provider_message_id:
@@ -1308,8 +1352,15 @@ def sendpulse_webhook(events: list[dict], secret: str | None = None):
                 ).fetchone()
             if not message and recipient:
                 message = conn.execute(
-                    "SELECT id,lead_id FROM outreach.messages WHERE lower(destination)=lower(%s) ORDER BY created_at DESC LIMIT 1",
-                    (recipient,),
+                    """
+                    SELECT id,lead_id
+                    FROM outreach.messages
+                    WHERE lower(destination)=lower(%s)
+                      AND (%s='' OR subject=%s)
+                    ORDER BY sent_at DESC NULLS LAST,created_at DESC
+                    LIMIT 1
+                    """,
+                    (recipient, subject, subject),
                 ).fetchone()
             if not message:
                 continue

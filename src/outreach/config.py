@@ -43,6 +43,15 @@ class Settings:
         "420aa8eecfb883d88e5c76d7171d53dae40caec1004051394ffdd8fc8b7bc31f",
     )
     sendpulse_webhook_secret: str = os.getenv("SENDPULSE_WEBHOOK_SECRET", "")
+    inbox_sync_enabled: bool = flag("INBOX_SYNC_ENABLED", "false")
+    imap_host: str = os.getenv("IMAP_HOST", "")
+    imap_port: int = int(os.getenv("IMAP_PORT", "993"))
+    imap_username: str = os.getenv("IMAP_USERNAME", "")
+    imap_password: str = os.getenv("IMAP_PASSWORD", "")
+    imap_folder: str = os.getenv("IMAP_FOLDER", "INBOX")
+    imap_ssl: bool = flag("IMAP_SSL", "true")
+    inbox_lookback_days: int = int(os.getenv("INBOX_LOOKBACK_DAYS", "30"))
+    inbox_batch_limit: int = int(os.getenv("INBOX_BATCH_LIMIT", "200"))
     require_approval: bool = flag("REQUIRE_MANUAL_APPROVAL", "true")
     daily_limit: int = int(os.getenv("DAILY_EMAIL_LIMIT", "400"))
     hourly_limit: int = int(os.getenv("HOURLY_EMAIL_LIMIT", "50"))
@@ -76,6 +85,21 @@ class Settings:
                 "SMTP_PASSWORD": self.smtp_password,
                 "OUTREACH_FROM_EMAIL": self.from_email,
                 "UNSUBSCRIBE_SECRET": self.unsubscribe_secret,
+            }.items()
+            if not value
+        ]
+        if missing:
+            raise RuntimeError("Configuração ausente: " + ", ".join(missing))
+
+    def validate_inbox(self) -> None:
+        if not self.inbox_sync_enabled:
+            return
+        missing = [
+            name
+            for name, value in {
+                "IMAP_HOST": self.imap_host,
+                "IMAP_USERNAME": self.imap_username,
+                "IMAP_PASSWORD": self.imap_password,
             }.items()
             if not value
         ]

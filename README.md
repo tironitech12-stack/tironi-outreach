@@ -21,6 +21,7 @@ O perfil SMTP precisa estar aprovado e o remetente validado na SendPulse. Config
 - Modo seguro `DRY_RUN`.
 - Link assinado de descadastro e lista permanente de supressão.
 - Webhook SendPulse normalizado para bounce, spam e descadastro, com supressão imediata.
+- Sincronização opcional de respostas por IMAP, sem armazenar o corpo recebido.
 - Pausa preventiva automática em 5% de bounce ou 0,2% de denúncias após amostra mínima.
 - Seleção A-primeiro por score e confiança, mantendo somente 400 mensagens na fila.
 - Cadência automática dos seis modelos narrativos: cada lead A recebe o modelo seguinte
@@ -118,8 +119,13 @@ preparado somente sete dias após o anterior ter sido enviado ou entregue. Leads
 marcados como `replied`, com bounce permanente ou presentes em
 `outreach.suppressions` não recebem novos modelos. A lista não reinicia depois do
 modelo 6; apenas novos leads entram na primeira etapa.
-Enquanto não houver integração com a caixa de entrada, registre uma resposta com
-`POST /api/messages/{id}/reply` e o cabeçalho `X-API-Key`.
+Para detectar respostas automaticamente, configure `INBOX_SYNC_ENABLED=true`,
+`IMAP_HOST`, `IMAP_PORT`, `IMAP_USERNAME`, `IMAP_PASSWORD`, `IMAP_FOLDER` e
+`IMAP_SSL`. Quando o provedor exigir, use uma senha de aplicativo. O sincronizador
+consulta somente cabeçalhos, associa `In-Reply-To`/`References` ao `Message-ID`
+enviado, não armazena o corpo e interrompe a cadência do contato. Sem essa
+configuração, registre uma resposta com `POST /api/messages/{id}/reply` e o
+cabeçalho `X-API-Key`.
 
 Se uma execução for interrompida durante o SMTP, a mensagem fica como
 `delivery_uncertain` e novos lotes são bloqueados para evitar duplicidade. Consulte
